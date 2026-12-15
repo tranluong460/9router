@@ -97,7 +97,7 @@ if ! git -C "$REPO_DIR" merge-base --is-ancestor "$TARGET_SHA" "origin/${BRANCH}
 fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-TARGET_RELEASE="${RELEASES_DIR}/${TARGET_SHA}-${STAMP}-$"
+TARGET_RELEASE="${RELEASES_DIR}/${TARGET_SHA}-${STAMP}-$$"
 # A unique candidate must never rebuild a running release in place.
 git clone --quiet --no-hardlinks --no-checkout "$ORIGIN_URL" "$TARGET_RELEASE"
 git -C "$TARGET_RELEASE" checkout --quiet --detach "$TARGET_SHA"
@@ -123,7 +123,7 @@ test -s "${TARGET_RELEASE}/.next/standalone/server.js"
 test -s "${TARGET_RELEASE}/custom-server.js"
 
 OLD_SHA="$(git -C "$REPO_DIR" rev-parse HEAD)"
-BACKUP_DIR="${BACKUPS_DIR}/${STAMP}-${OLD_SHA}-$"
+BACKUP_DIR="${BACKUPS_DIR}/${STAMP}-${OLD_SHA}-$$"
 mkdir -m 700 "$BACKUP_DIR"
 chmod 700 "$BACKUPS_DIR"
 printf '%s\n' "$OLD_SHA" >"$BACKUP_DIR/source.sha"
