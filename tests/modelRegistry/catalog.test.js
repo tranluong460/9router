@@ -157,8 +157,10 @@ test("effective Codex catalog preserves sources, aliases, disables, metadata, an
     disabled: { cx: ["disabled"] },
     aliases: { "cx/shared": "my-shared" },
   });
-  assert.deepEqual(rows.map((row) => [row.model, row.source]), [["builtin", "built-in"], ["shared", "built-in"], ["manual", "manual"]]);
+  assert.deepEqual(rows.map((row) => [row.model, row.source]), [["builtin", "built-in"], ["shared", "auto"], ["manual", "manual"]]);
   assert.equal(rows.find((row) => row.model === "shared").alias, "my-shared");
+  assert.deepEqual(rows.find((row) => row.model === "shared").availability.accountIds, ["a"]);
+  assert.deepEqual(rows.find((row) => row.model === "shared").caps, { vision: true });
   const dynamicModel = { id: "new", status: "active", accountIds: ["a"], accountAvailability: { a: { status: "AVAILABLE", lastVerifiedAt: timestamp } } };
   const connections = [{ id: "a", provider: "codex" }];
   const dynamicOnly = resolveCodexModels({ dynamicModels: [dynamicModel], connections });
