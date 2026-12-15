@@ -25,6 +25,7 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
+import { getEffectiveCodexModels } from "@/lib/modelRegistry/effectiveResolver.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -409,6 +410,10 @@ export async function buildModelsList(kindFilter, options = {}) {
   }
   const isDisabled = (alias, modelId) => Array.isArray(disabledByAlias[alias]) && disabledByAlias[alias].includes(modelId);
 
+  let effectiveCodexModels = [];
+  try { effectiveCodexModels = await getEffectiveCodexModels(); }
+  catch { /* retain existing provider catalog if the optional dynamic registry is unavailable */ }
+
   const activeConnectionByProvider = new Map();
   for (const conn of connections) {
     if (!activeConnectionByProvider.has(conn.provider)) {
@@ -521,6 +526,18 @@ export async function buildModelsList(kindFilter, options = {}) {
       );
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
+      let liveReasoningById = new Map();
+      let dynamicCodexModelIds = new Set();
+      if (providerId === "codex") {
+        for (const model of effectiveCodexModels) {
+          liveModelKindById.set(model.model, LLM_KIND);
+          if (model.caps) liveCapabilitiesById.set(model.model, model.caps);
+          if (model.source === "auto") {
+            dynamicCodexModelIds.add(model.model);
+            if (Array.isArray(model.thinking_levels)) liveReasoningById.set(model.model, model.thinking_levels);
+          }
+        }
+      }
 
       let rawModelIds = hasExplicitEnabledModels
         ? Array.from(
@@ -531,6 +548,16 @@ export async function buildModelsList(kindFilter, options = {}) {
             ),
           )
         : providerModels.map((model) => model.id);
+
+      // Append only discovered Codex models available to at least one active
+      // account. Per-account checks in credential selection provide the final
+      // routing gate; this controls publication in the model list.
+      if (providerId === "codex") {
+        const registryModels = effectiveCodexModels.filter((m) => m.source === "auto");
+        for (const model of registryModels) {
+          if (!rawModelIds.includes(model.model)) rawModelIds.push(model.model);
+        }
+      }
 
       if (isCompatibleProvider && rawModelIds.length === 0 && !skipDynamicFetch) {
         rawModelIds = await fetchCompatibleModelIds(conn);
@@ -640,7 +667,9 @@ export async function buildModelsList(kindFilter, options = {}) {
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const caps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
+        const caps = dynamicCodexModelIds.has(modelId)
+          ? liveCaps
+          : liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
         if (caps) model.capabilities = caps;
         // Token limits under the snake_case names the OpenAI/OpenRouter
         // convention uses. `capabilities.contextWindow` is camelCase and nested,
@@ -655,7 +684,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           // Live-catalog and service-kind capabilities are usually partial
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.
-          if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
+          if (!dynamicCodexModelIds.has(modelId) && (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput))) {
             const fallback = getCapabilitiesForModel(providerId, modelId, catalogProvider);
             if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
             if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
@@ -665,7 +694,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
-          const thinkingLevels = getThinkingLevels(providerId, modelId);
+          const thinkingLevels = dynamicCodexModelIds.has(modelId) ? liveReasoningById.get(modelId) : getThinkingLevels(providerId, modelId);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
         models.push(model);

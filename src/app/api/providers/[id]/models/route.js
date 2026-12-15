@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
-import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
+import { refreshGoogleToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
@@ -19,7 +19,8 @@ import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
-import codexProvider from "open-sse/providers/registry/codex.js";
+import { buildOAuthModelResolver, readBoundedJson } from "@/lib/modelRegistry/oauthDiscovery.js";
+import { discoverCodexModels } from "@/lib/modelRegistry/codexDiscovery.js";
 
 /**
  * Fill in what the provider omitted, in the field names the pickers already read.
@@ -55,9 +56,6 @@ const withModelCapabilities = (provider, models) => {
 
 const GEMINI_CLI_MODELS_URL = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
 
-// Model discovery must identify as the same Codex CLI version as inference.
-const CODEX_MODELS_URL = `https://chatgpt.com/backend-api/codex/models?client_version=${codexProvider.transport.cliVersion}`;
-
 const parseOpenAIStyleModels = (data) => {
   if (Array.isArray(data)) return data;
   return data?.data || data?.models || data?.results || [];
@@ -86,27 +84,6 @@ const parseGeminiCliModels = (data) => {
   return [];
 };
 
-const appendCodexReviewModels = (models) => models.flatMap((model) => {
-  const id = model?.id || model?.slug || model?.model || model?.name;
-  if (!id) return [];
-  const name = model?.display_name || model?.displayName || model?.name || id;
-  const normalized = { ...model, id, name };
-  const isChatModel = (model?.type || "llm") !== "image" && !id.toLowerCase().includes("embed");
-  if (!isChatModel || id.endsWith("-review")) return [normalized];
-  return [
-    normalized,
-    {
-      ...normalized,
-      id: `${id}-review`,
-      name: `${name} Review`,
-      upstreamModelId: id,
-      quotaFamily: "review",
-    },
-  ];
-});
-
-const parseCodexModels = (data) => appendCodexReviewModels(parseOpenAIStyleModels(data));
-
 const createOpenAIModelsConfig = (url) => ({
   url,
   method: "GET",
@@ -132,44 +109,7 @@ const getStaticProviderModels = (providerId) =>
     name: model.name || model.id,
   }));
 
-// Generic custom resolver for OAuth providers that need refresh-on-401 + token persist.
-// Receives a `fetchFn(token)` and returns parsed models or throws.
-const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => async (connection) => {
-  const { accessToken, refreshToken } = connection;
-  if (!accessToken) {
-    return { error: "No valid token found", status: 401 };
-  }
-  let warning;
-  try {
-    let response = await fetchFn(accessToken, connection);
-    if (!response.ok && (response.status === 401 || response.status === 403) && refreshToken) {
-      const refreshed = await refreshFn(connection);
-      if (refreshed?.accessToken) {
-        await updateProviderCredentials(connection.id, {
-          accessToken: refreshed.accessToken,
-          refreshToken: refreshed.refreshToken || refreshToken,
-          expiresIn: refreshed.expiresIn,
-        });
-        connection.accessToken = refreshed.accessToken;
-        if (refreshed.refreshToken) connection.refreshToken = refreshed.refreshToken;
-        response = await fetchFn(refreshed.accessToken, connection);
-      }
-    }
-    if (response.ok) {
-      const data = await response.json();
-      const models = parseFn(data);
-      if (models.length > 0) return { models };
-    } else {
-      const errorText = await response.text();
-      warning = `${errorLabel}: ${response.status} ${errorText}`;
-      console.log(`${errorLabel} (falling back to static):`, errorText);
-    }
-  } catch (error) {
-    warning = `${errorLabel}: ${error.message}`;
-    console.log(`${errorLabel} (falling back to static):`, error.message);
-  }
-  return { models: [], warning };
-};
+const buildOAuthResolver = buildOAuthModelResolver;
 
 // Qoder shares one resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the connection's provider so qoderModels picks the right
@@ -246,20 +186,7 @@ const PROVIDER_MODELS_CONFIG = {
     parseResponse: (data) => data.models || []
   },
   codex: {
-    customResolver: buildOAuthResolver({
-      refreshFn: (conn) => refreshCodexToken(conn.refreshToken),
-      fetchFn: (token) => fetch(CODEX_MODELS_URL, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "Authorization": `Bearer ${token}`,
-          "originator": "codex_cli_rs"
-        }
-      }),
-      parseFn: parseCodexModels,
-      errorLabel: "Failed to fetch Codex models"
-    })
+    customResolver: discoverCodexModels
   },
   antigravity: {    // Live per-account catalog. fetchAvailableModels returns an object map
     // { models: { "<id>": { displayName, maxTokens, ... } } }.
@@ -713,9 +640,18 @@ export async function GET(request, { params }) {
 
     // Config-driven custom resolver path (OAuth refresh, non-OpenAI shape, etc.)
     if (typeof config.customResolver === "function") {
-      const result = await config.customResolver(connection);
+      const result = await config.customResolver(connection, { signal: request?.signal });
+      if (connection.provider === "codex" && request?.signal?.aborted) {
+        return NextResponse.json({ error: "Model discovery cancelled" }, { status: 499 });
+      }
       if (result.error) {
         return NextResponse.json({ error: result.error }, { status: result.status || 500 });
+      }
+      if (result.status && !result.models?.length) {
+        return NextResponse.json({ error: result.warning || "Provider model discovery failed" }, {
+          status: result.status,
+          headers: result.retryAfter ? { "Retry-After": result.retryAfter } : undefined,
+        });
       }
       return NextResponse.json({
         provider: connection.provider,

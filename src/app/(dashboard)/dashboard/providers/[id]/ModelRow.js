@@ -28,6 +28,10 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
           <code className="w-fit max-w-full break-all rounded bg-sidebar px-1.5 py-0.5 font-mono text-xs text-text-muted sm:max-w-[360px] sm:truncate">{displayModel}</code>
           <span className="flex min-w-0 items-center text-[9px] gap-1 pl-1">
             {model.name && <span className="break-all sm:truncate text-[9px] italic text-text-muted/70">{model.name}</span>}
+            {model.source === "auto" && <span className="rounded bg-primary/10 px-1 py-0.5 text-[8px] not-italic text-primary">Auto</span>}
+            {(model.source === "manual" || isCustom) && <span className="rounded bg-black/5 px-1 py-0.5 text-[8px] not-italic text-text-muted dark:bg-white/10">Manual</span>}
+            {(model.source === "built-in" || (!model.source && !isCustom)) && <span className="rounded bg-black/5 px-1 py-0.5 text-[8px] not-italic text-text-muted dark:bg-white/10">Built-in</span>}
+            {Array.isArray(model.availability?.accountIds) && <span className="text-text-muted/60">{model.availability.accountIds.length} account{model.availability.accountIds.length === 1 ? "" : "s"}</span>}
             <CapacityBadges caps={caps} colorOverride="text-text-muted/70" size={12} />
           </span>
         </div>
@@ -95,6 +99,8 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
 ModelRow.propTypes = {
   model: PropTypes.shape({
     id: PropTypes.string.isRequired,
+    source: PropTypes.oneOf(["built-in", "auto", "manual"]),
+    availability: PropTypes.shape({ status: PropTypes.string, accountIds: PropTypes.arrayOf(PropTypes.string) }),
   }).isRequired,
   fullModel: PropTypes.string.isRequired,
   alias: PropTypes.string,

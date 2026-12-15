@@ -7,6 +7,8 @@ import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
 import { recoverClaudeRateLimitLocks, isClaudeUsageAvailable } from "./claudeQuotaRecovery.js";
+import { parseModelIdentity, isAccountAllowedForModel } from "@/lib/modelRegistry/normalizer.js";
+import { getEffectiveCodexModels } from "@/lib/modelRegistry/effectiveResolver.js";
 import * as log from "../utils/logger.js";
 
 // Providers whose usage endpoint can prove an upstream rate limit was reset early.
@@ -119,6 +121,18 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
     const isAzureDeployment = providerId === "azure" && model;
+    let codexAvailability = null;
+    let codexLegacyModel = false;
+    let codexRequestedId = null;
+    if (providerId === "codex" && requestedModel) {
+      codexRequestedId = parseModelIdentity(String(requestedModel), { providerId: "codex", providerAliases: ["cx"] }).canonicalId;
+      const effective = await getEffectiveCodexModels();
+      const resolved = effective.find((entry) => entry.model === codexRequestedId) || null;
+      codexAvailability = resolved?.source === "auto" ? resolved : null;
+      // Built-in and manual rows use the existing account-selection policy.
+      // Unknown, disabled, deprecated, or unavailable IDs fail closed.
+      codexLegacyModel = !!resolved && resolved.source !== "auto";
+    }
     const azurePoolOwnsModel = isAzureDeployment && connections.some((conn) =>
       getAzureDeploymentPool(conn.providerSpecificData).includes(model));
 
@@ -126,13 +140,19 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     const availableConnections = connections.filter(c => {
       if (excludeSet.has(c.id)) return false;
       if (isModelLockActive(c, model)) return false;
+      if (providerId === "codex" && requestedModel && !codexLegacyModel
+        && !isAccountAllowedForModel(codexAvailability, c.id)) return false;
       if (isAzureDeployment) {
         const data = c.providerSpecificData;
         if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) return false;
         if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
       }
       const enabled = c.providerSpecificData?.enabledModels;
-      if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
+      if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel) {
+        const permittedIds = new Set([requestedModel, parseModelIdentity(String(requestedModel), { providerId: "codex", providerAliases: ["cx"] }).canonicalId]);
+        for (const id of codexAvailability?.upstreamIds || []) permittedIds.add(id);
+        if (![...permittedIds].some((id) => enabled.includes(id))) return false;
+      }
       // Antigravity: skip if live quota exhausted for this model
       if (isAntigravity && model && antigravityQuotaCache) {
         const connQuotas = antigravityQuotaCache.get(c.id);
@@ -181,6 +201,9 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
         };
       }
       log.warn("AUTH", `${provider} | all ${connections.length} accounts unavailable`);
+      if (providerId === "codex" && requestedModel && !codexLegacyModel && !codexAvailability) {
+        return { modelUnavailable: true, model: codexRequestedId };
+      }
       return null;
     }
 

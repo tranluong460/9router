@@ -36,7 +36,7 @@ const MCODE_LEASE_PROVIDERS = new Set(["minimax-code", "minimax-code-global"]);
 // Providers whose registry list is only an offline fallback: the dashboard
 // renders the live per-connection catalog from GET /api/providers/[id]/models
 // when one resolves, and falls back to the static rows otherwise.
-const LIVE_MODEL_CATALOG_PROVIDERS = new Set(["cursor", "zed", "claude", "commandcode", "antigravity"]);
+const LIVE_MODEL_CATALOG_PROVIDERS = new Set(["cursor", "zed", "claude", "commandcode", "antigravity", "codex"]);
 
 const AUTO_PING_SETTINGS_KEYS = {
   claude: "claudeAutoPing",
@@ -89,6 +89,8 @@ export default function ProviderDetailPage() {
   const [liveModels, setLiveModels] = useState([]);
   // Live-catalog fetch warning/error (surfaced for zed only; cursor behavior unchanged).
   const [liveModelsError, setLiveModelsError] = useState(null);
+  const [modelSync, setModelSync] = useState(null);
+  const [modelSyncing, setModelSyncing] = useState(false);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [disabledModelIds, setDisabledModelIds] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
@@ -198,7 +200,9 @@ export default function ProviderDetailPage() {
   // Resolve suffix "(level)" for a model when a thinking level is picked and the model supports it.
   const resolveThinkingSuffix = (modelId) => {
     if (!thinkingMode || thinkingMode === "auto") return null;
-    const levels = getThinkingLevels(providerId, modelId);
+    if (/\((none|minimal|low|medium|high|xhigh|max)\)$/i.test(modelId || "")) return null;
+    const modelLevels = models.find((model) => model.id === modelId)?.thinking_levels;
+    const levels = Array.isArray(modelLevels) ? modelLevels : getThinkingLevels(providerId, modelId);
     return levels && levels.includes(thinkingMode) ? thinkingMode : null;
   };
   const providerStorageAlias = isCompatible ? providerId : providerAlias;
@@ -210,7 +214,8 @@ export default function ProviderDetailPage() {
     const addLevels = (modelId) => {
       if (!modelId || seen.has(modelId)) return;
       seen.add(modelId);
-      const lv = getThinkingLevels(providerId, modelId);
+      const modelLevels = models.find((model) => model.id === modelId)?.thinking_levels;
+      const lv = Array.isArray(modelLevels) ? modelLevels : getThinkingLevels(providerId, modelId);
       if (lv) lv.forEach((l) => { if (l !== "none") set.add(l); });
     };
     for (const m of models) addLevels(m.id);
@@ -505,6 +510,23 @@ export default function ProviderDetailPage() {
       return;
     }
 
+    if (providerId === "codex") {
+      let cancelled = false;
+      Promise.all([
+        fetch("/api/model-registry", { cache: "no-store" }).then((res) => res.ok ? res.json() : null),
+        fetch("/api/models", { cache: "no-store" }).then((res) => res.ok ? res.json() : null),
+      ]).then(([catalog, effective]) => {
+        if (cancelled) return;
+        if (catalog) setModelSync(catalog);
+        const models = (effective?.models || []).filter((model) => model.provider === "codex").map((model) => ({
+          id: model.model, name: model.name, source: model.source, caps: model.caps,
+          thinking_levels: model.thinking_levels, availability: model.availability,
+        }));
+        const byId = new Map(models.map((model) => [model.id, model]));
+        setLiveModels([...byId.values()]);
+      }).catch(() => {});
+      return () => { cancelled = true; };
+    }
     const connection = connections.find((item) => item.isActive !== false);
     if (!connection?.id) {
       setLiveModels([]);
@@ -537,6 +559,41 @@ export default function ProviderDetailPage() {
 
     return () => { cancelled = true; };
   }, [providerId, connections]);
+
+  const runModelSync = async (connectionId = null) => {
+    if (modelSyncing) return;
+    setModelSyncing(true);
+    try {
+      const response = await fetch("/api/model-registry", {
+        method: "POST",
+        ...(connectionId ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ connectionId }) } : {}),
+      });
+      const catalog = await response.json();
+      if (catalog.catalog) setModelSync(catalog.catalog);
+      else setModelSync(catalog);
+      const effective = await fetch("/api/models", { cache: "no-store" }).then((response) => response.json());
+      const models = (effective.models || []).filter((model) => model.provider === "codex").map((model) => ({
+        id: model.model, name: model.name, source: model.source, caps: model.caps,
+        thinking_levels: model.thinking_levels, availability: model.availability,
+      }));
+      setLiveModels(models);
+    } catch (error) {
+      setLiveModelsError(error.message || "Model sync failed");
+    } finally { setModelSyncing(false); }
+  };
+
+  const saveModelSyncConfig = async (patch) => {
+    const response = await fetch("/api/model-registry", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+    if (response.ok) setModelSync(await response.json());
+  };
+
+  useEffect(() => {
+    if (providerId !== "codex" || !modelSyncing) return undefined;
+    const timer = setInterval(() => {
+      fetch("/api/model-registry", { cache: "no-store" }).then((response) => response.json()).then(setModelSync).catch(() => {});
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [providerId, modelSyncing]);
 
   // Fetch suggested models from provider's public API (if configured)
   useEffect(() => {
@@ -1869,6 +1926,56 @@ export default function ProviderDetailPage() {
             );
           })()}
         </div>
+        {providerId === "codex" && (
+          <div className="mb-4 flex flex-col gap-2 rounded-lg border border-border bg-sidebar/40 p-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button size="sm" icon="sync" onClick={runModelSync} disabled={modelSyncing}>
+                {modelSyncing ? "Syncing…" : "Sync Models"}
+              </Button>
+              <label className="flex items-center gap-2 text-text-muted">
+                <input type="checkbox" checked={modelSync?.config?.autoSync !== false} onChange={(e) => saveModelSyncConfig({ autoSync: e.target.checked })} />
+                Auto Sync
+              </label>
+              <label className="flex items-center gap-2 text-text-muted">
+                Interval
+                <select className="rounded border border-border bg-background px-2 py-1" value={Number(modelSync?.config?.intervalMs || 21600000)} onChange={(e) => saveModelSyncConfig({ intervalMs: Number(e.target.value) })}>
+                  {[1, 6, 12, 24].map((hours) => <option key={hours} value={hours * 3600000}>{hours} hours</option>)}
+                </select>
+              </label>
+              <span className="text-text-muted">Last sync: {modelSync?.lastSync ? new Date(modelSync.lastSync).toLocaleString() : "Never"}</span>
+              <span className="text-text-muted">Next: {modelSync?.nextSync ? new Date(modelSync.nextSync).toLocaleString() : "Paused"}</span>
+            </div>
+            {modelSync?.progress && <div className="text-primary">Syncing accounts {modelSync.progress.completed}/{modelSync.progress.total}</div>}
+            {modelSync?.error && <div className="break-words text-red-500">{modelSync.error}</div>}
+            {modelSync?.history?.[0] && (
+              <div className="flex flex-wrap gap-x-4 text-text-muted">
+                <details><summary className="cursor-pointer">New: {modelSync.history[0].added?.length || 0}</summary><div className="mt-1 max-h-24 overflow-auto">{(modelSync.history[0].added || []).join(", ") || "None"}</div></details>
+                <details><summary className="cursor-pointer">Updated: {modelSync.history[0].updated?.length || 0}</summary><div className="mt-1 max-h-24 overflow-auto">{(modelSync.history[0].updated || []).join(", ") || "None"}</div></details>
+                <details><summary className="cursor-pointer">Deprecated: {modelSync.history[0].deprecated?.length || 0}</summary><div className="mt-1 max-h-24 overflow-auto">{(modelSync.history[0].deprecated || []).join(", ") || "None"}</div></details>
+                <details className="basis-full">
+                  <summary className="cursor-pointer">Sync History ({modelSync.history.length})</summary>
+                  <ul className="mt-1 space-y-1">
+                    {modelSync.history.slice(0, 10).map((entry, index) => <li key={`${entry.completedAt}-${index}`}>{entry.completedAt || entry.startedAt} · {entry.reason} · +{entry.added?.length || 0} / ~{entry.updated?.length || 0} / −{entry.deprecated?.length || 0}{entry.error ? ` · ${entry.error}` : ""}</li>)}
+                  </ul>
+                </details>
+                {(modelSync.history[0].errors || []).length > 0 && (
+                  <details className="basis-full">
+                    <summary className="cursor-pointer">Failed accounts ({modelSync.history[0].errors.length})</summary>
+                    <ul className="mt-1 space-y-1">
+                      {modelSync.history[0].errors.map((failure) => {
+                        const account = connections.find((connection) => connection.id === failure.connectionId);
+                        return <li key={failure.connectionId} className="flex items-center justify-between gap-2">
+                          <span>{account?.name || account?.email || failure.connectionId}: {failure.message}</span>
+                          <button type="button" className="shrink-0 text-primary hover:underline" disabled={modelSyncing} onClick={() => runModelSync(failure.connectionId)}>Retry</button>
+                        </li>;
+                      })}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {!!modelsTestError && (
           <div className="mb-3">
             <p className="text-xs text-red-500 break-words">{modelsTestError}</p>

@@ -5,6 +5,7 @@ import { AI_MODELS } from "@/shared/constants/config";
 import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { getEffectiveCodexModels } from "@/lib/modelRegistry/effectiveResolver.js";
 
 // GET /api/models - Get models with aliases
 export async function GET() {
@@ -26,6 +27,7 @@ export async function GET() {
         const thinkingLevels = getThinkingLevels(m.provider, m.model);
         return {
           ...m,
+          source: "built-in",
           fullModel,
           routedModel,
           alias: modelAliases[fullModel] || m.model,
@@ -67,6 +69,7 @@ export async function GET() {
         provider: m.providerAlias,
         model: m.id,
         name: m.name || m.id,
+        source: "manual",
         fullModel,
         routedModel: fullModel,
         alias: modelAliases[fullModel] || m.id,
@@ -80,6 +83,14 @@ export async function GET() {
           ...(m.caps || {}),
         },
       });
+    }
+
+    // Include only current auto-discovered Codex models with a live account
+    // grant. Manual custom models remain in their existing source of truth.
+    const known = new Set(models.map((m) => m.routedModel));
+    for (const entry of await getEffectiveCodexModels()) {
+      if (entry.source !== "auto" || known.has(entry.routedModel)) continue;
+      models.push(entry);
     }
 
     return NextResponse.json({ models });

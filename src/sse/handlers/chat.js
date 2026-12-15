@@ -29,6 +29,17 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
+import { normalizeModelId, parseModelIdentity } from "@/lib/modelRegistry/normalizer.js";
+import { getCodexCatalog } from "@/lib/modelRegistry/codexSync.js";
+
+function normalizeCodexRequestModel(modelId) {
+  if (typeof modelId !== "string" || !/^(?:codex|cx)\//i.test(modelId)) return { modelId, conflict: false };
+  const identity = parseModelIdentity(modelId, { providerId: "codex", providerAliases: ["cx"] });
+  if (identity.reasoningConflict) return { modelId, conflict: true };
+  const prefix = modelId.slice(0, modelId.indexOf("/"));
+  const canonical = normalizeModelId(identity.upstreamId);
+  return { modelId: canonical === identity.upstreamId ? modelId : `${prefix}/${canonical}`, conflict: false };
+}
 
 /**
  * Handle chat completion request
@@ -56,8 +67,12 @@ export async function handleChat(request, clientRawRequest = null) {
   // Claude Code marks a 1M-context request as `<model>[1m]`; the marker matches
   // no combo, alias or provider/model pair, so it must not reach resolution.
   // The capability travels in the anthropic-beta header, forwarded as-is.
-  const { model: modelStr, contextMarker } = stripModelContextMarker(body.model);
+  let { model: modelStr, contextMarker } = stripModelContextMarker(body.model);
   if (contextMarker) body.model = modelStr;
+  const normalizedRequest = normalizeCodexRequestModel(modelStr);
+  if (normalizedRequest.conflict) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Model ID contains conflicting reasoning suffixes");
+  modelStr = normalizedRequest.modelId;
+  if (body.model !== modelStr) body.model = modelStr;
 
   const session = resolveSessionIdentity({ headers: clientRawRequest?.headers, body });
   const sessionId = session?.sessionId || null;
@@ -192,7 +207,18 @@ export async function handleChat(request, clientRawRequest = null) {
  * Handle single model chat request
  */
 async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null) {
+  const normalizedRequest = normalizeCodexRequestModel(modelStr);
+  if (normalizedRequest.conflict) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Model ID contains conflicting reasoning suffixes");
+  modelStr = normalizedRequest.modelId;
   const modelInfo = await getModelInfo(modelStr);
+  if (modelInfo.provider === "codex" && typeof modelInfo.model === "string") {
+    const identity = parseModelIdentity(modelInfo.model, { providerId: "codex", providerAliases: ["cx"] });
+    if (identity.reasoningConflict) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Model ID contains conflicting reasoning suffixes");
+    modelInfo.model = identity.canonicalId;
+    const catalog = await getCodexCatalog();
+    const dynamic = catalog.models?.find((entry) => entry.id === modelInfo.model && entry.source === "auto");
+    if (dynamic?.upstreamModelId) modelInfo.upstreamModelId = dynamic.upstreamModelId;
+  }
 
   // If provider is null, this might be a combo name - check and handle
   if (!modelInfo.provider) {
@@ -282,6 +308,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited) {
+      if (credentials?.modelUnavailable) {
+        return errorResponse(HTTP_STATUS.NOT_FOUND, `Model '${credentials.model}' is disabled, deprecated, or unavailable to active Codex accounts`);
+      }
       if (credentials?.allRateLimited) {
         const errorMsg = lastError || credentials.lastError || "Unavailable";
         const status = HTTP_STATUS.SERVICE_UNAVAILABLE;
@@ -314,7 +343,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
-      modelInfo: { provider, model },
+      modelInfo: { provider, model, ...(modelInfo.upstreamModelId ? { upstreamModelId: modelInfo.upstreamModelId } : {}) },
       credentials: refreshedCredentials,
       log,
       clientRawRequest,

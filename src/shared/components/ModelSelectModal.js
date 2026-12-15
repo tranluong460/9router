@@ -132,6 +132,7 @@ export default function ModelSelectModal({
   const [providerNodes, setProviderNodes] = useState([]);
   const [customModels, setCustomModels] = useState([]);
   const [disabledModels, setDisabledModels] = useState({});
+  const [codexCatalogModels, setCodexCatalogModels] = useState([]);
   // Cursor and Cline expose the usable catalog per account, so the static catalog is
   // kept only as a fallback: it goes stale quickly and entitlements differ per account.
   // Single map driven by LIVE_CATALOG_PROVIDERS so the constant cannot drift
@@ -157,6 +158,22 @@ export default function ModelSelectModal({
   const zedModels = useLiveProviderModels(isOpen, zedConnectionIds, "Zed");
   const claudeModels = useLiveProviderModels(isOpen, claudeConnectionIds, "Claude");
   const commandcodeModels = useLiveProviderModels(isOpen, commandcodeConnectionIds, "CommandCode");
+
+  useEffect(() => {
+    if (!isOpen || !filteredActiveProviders.some((connection) => connection.provider === "codex")) {
+      return undefined;
+    }
+    let cancelled = false;
+    fetch("/api/models", { cache: "no-store" }).then((response) => response.ok ? response.json() : null).then((catalog) => {
+      if (cancelled || !catalog) return;
+      const effective = (catalog.models || []).filter((model) => model.provider === "codex").map((model) => ({
+        ...model, id: model.model, source: model.source,
+      }));
+      const merged = new Map([...getModelsByProviderId("codex"), ...effective].map((model) => [model.id, model]));
+      setCodexCatalogModels([...merged.values()]);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOpen, filteredActiveProviders]);
 
 
   const fetchCombos = async () => {
@@ -237,6 +254,7 @@ export default function ModelSelectModal({
       zed: zedModels,
       claude: claudeModels,
       commandcode: commandcodeModels,
+      codex: codexCatalogModels,
     };
 
     // Kinds where the provider IS the model (no per-model selection needed)
@@ -469,7 +487,7 @@ export default function ModelSelectModal({
     });
 
     return groups;
-  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, cursorModels, clineModels, clinepassModels, zedModels, claudeModels, commandcodeModels]);
+  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, cursorModels, clineModels, clinepassModels, zedModels, claudeModels, commandcodeModels, codexCatalogModels]);
 
   // Parse search query into structured query (regex, positive tokens, negative tokens)
   const parsedQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);

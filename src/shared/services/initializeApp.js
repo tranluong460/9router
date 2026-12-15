@@ -57,6 +57,7 @@ export async function initializeApp() {
       const cleanup = () => {
         try { removeAllDNSEntriesSync(); } catch { /* best effort */ }
         try { killAllBridges(); } catch { /* best effort */ }
+        import("@/lib/modelRegistry/codexSync.js").then(({ stopCodexModelSync }) => stopCodexModelSync()).catch(() => {});
         killCloudflared();
         process.exit();
       };
@@ -118,6 +119,10 @@ async function runHeavyStartup() {
   import("@/sse/services/backgroundTokenRefresh.js")
     .then(({ startBackgroundTokenRefresh }) => startBackgroundTokenRefresh())
     .catch((e) => console.log("[BackgroundTokenRefresh] scheduler start failed:", e.message));
+
+  import("@/lib/modelRegistry/codexSync.js")
+    .then(({ startCodexModelSync }) => startCodexModelSync())
+    .catch((e) => console.log("[ModelRegistry] scheduler start failed:", e.message));
 }
 
 // Cheap local check: keeps the scheduler module (and its provider graph) unloaded
