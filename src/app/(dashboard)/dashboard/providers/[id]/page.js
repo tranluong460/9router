@@ -602,15 +602,17 @@ export default function ProviderDetailPage() {
         return;
       }
       if (!data?.result) throw new Error("Unexpected response from the model sync API");
-      const { added = [], updated = [], deprecated = [], errors = [] } = data.result;
+      const { added = [], alreadyPresent = [], updated = [], deprecated = [], errors = [] } = data.result;
       try {
         await refreshEffectiveCodexModels();
       } catch (error) {
         throw new Error(`Sync finished, but the model list could not refresh: ${error.message}`);
       }
       const summary = added.length || updated.length || deprecated.length
-        ? `Sync completed: ${added.length} new, ${updated.length} updated, ${deprecated.length} deprecated.`
-        : "Sync completed. No model changes.";
+        ? `Sync completed: ${added.length} new, ${updated.length} updated, ${deprecated.length} deprecated${alreadyPresent.length ? `; ${alreadyPresent.length} already in the built-in or manual catalog` : ""}.`
+        : alreadyPresent.length
+          ? `Sync completed. No new models; ${alreadyPresent.length} discovered model(s) already exist in the built-in or manual catalog.`
+          : "Sync completed. No model changes.";
       setModelSyncFeedback({ kind: errors.length ? "info" : "success", text: errors.length ? `${summary} ${errors.length} account(s) failed.` : summary });
     } catch (error) {
       setModelSyncFeedback({ kind: "error", text: error.message || "Model sync failed" });
@@ -2016,12 +2018,13 @@ export default function ProviderDetailPage() {
             {modelSync?.history?.[0] && (
               <div className="flex flex-wrap gap-x-4 text-text-muted">
                 <details><summary className="cursor-pointer">New: {modelSync.history[0].added?.length || 0}</summary><div className="mt-1 max-h-24 overflow-auto">{(modelSync.history[0].added || []).join(", ") || "None"}</div></details>
+                <details><summary className="cursor-pointer">Already in catalog: {modelSync.history[0].alreadyPresent?.length || 0}</summary><div className="mt-1 max-h-24 overflow-auto">{(modelSync.history[0].alreadyPresent || []).join(", ") || "None"}</div></details>
                 <details><summary className="cursor-pointer">Updated: {modelSync.history[0].updated?.length || 0}</summary><div className="mt-1 max-h-24 overflow-auto">{(modelSync.history[0].updated || []).join(", ") || "None"}</div></details>
                 <details><summary className="cursor-pointer">Deprecated: {modelSync.history[0].deprecated?.length || 0}</summary><div className="mt-1 max-h-24 overflow-auto">{(modelSync.history[0].deprecated || []).join(", ") || "None"}</div></details>
                 <details className="basis-full">
                   <summary className="cursor-pointer">Sync History ({modelSync.history.length})</summary>
                   <ul className="mt-1 space-y-1">
-                    {modelSync.history.slice(0, 10).map((entry, index) => <li key={`${entry.completedAt}-${index}`}>{entry.completedAt || entry.startedAt} · {entry.reason} · +{entry.added?.length || 0} / ~{entry.updated?.length || 0} / −{entry.deprecated?.length || 0}{entry.error ? ` · ${entry.error}` : ""}</li>)}
+                    {modelSync.history.slice(0, 10).map((entry, index) => <li key={`${entry.completedAt}-${index}`}>{entry.completedAt || entry.startedAt} · {entry.reason} · +{entry.added?.length || 0} / existing {entry.alreadyPresent?.length || 0} / ~{entry.updated?.length || 0} / −{entry.deprecated?.length || 0}{entry.error ? ` · ${entry.error}` : ""}</li>)}
                   </ul>
                 </details>
                 {(modelSync.history[0].errors || []).length > 0 && (

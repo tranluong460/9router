@@ -14,6 +14,7 @@ export async function GET() {
     const disabled = await getDisabledModels();
 
     const models = AI_MODELS
+      .filter((m) => m.provider !== "codex" && m.provider !== "cx")
       .filter((m) => {
         const alias = getProviderAlias(m.provider) || m.provider;
         const list = disabled[alias] || disabled[m.provider] || [];
@@ -57,6 +58,7 @@ export async function GET() {
     const seenRouted = new Set(models.map((m) => m.routedModel));
     const customModels = (await getCustomModels()).filter((m) => {
       if (!m?.id || (m.kind || m.type || "llm") !== "llm") return false;
+      if (m.providerAlias === "codex" || m.providerAlias === "cx") return false;
       if (seenRouted.has(`${m.providerAlias}/${m.id}`)) return false;
       return !seenFull.has(`${m.providerAlias}/${m.id}`);
     });
@@ -85,18 +87,10 @@ export async function GET() {
       });
     }
 
-    // The verified registry row owns an identical Codex route (including
-    // metadata and account grants); static/manual entries are legacy fallback.
-    const positions = new Map(models.map((m, index) => [m.routedModel, index]));
+    // Codex catalog consumers use the effective resolver as their single
+    // source for static, manual and verified account-scoped models.
     for (const entry of await getEffectiveCodexModels()) {
-      if (entry.source !== "auto") continue;
-      const index = positions.get(entry.routedModel);
-      if (index !== undefined) {
-        models[index] = entry;
-      } else {
-        positions.set(entry.routedModel, models.length);
-        models.push(entry);
-      }
+      models.push(entry);
     }
 
     return NextResponse.json({ models });

@@ -60,7 +60,7 @@ export function resolveCodexModels({
   return [...rows.values()];
 }
 
-export function mergeDiscoveredCatalog(previousModels, snapshots, errors = [], syncedAt = new Date().toISOString(), { scopeConnectionIds = null } = {}) {
+export function mergeDiscoveredCatalog(previousModels, snapshots, errors = [], syncedAt = new Date().toISOString(), { scopeConnectionIds = null, knownModelIds = [] } = {}) {
   const incomingById = new Map();
   for (const { connectionId, models = [] } of snapshots) {
     for (const raw of models) {
@@ -144,7 +144,9 @@ export function mergeDiscoveredCatalog(previousModels, snapshots, errors = [], s
     const hasStaleGrant = Object.values(accountAvailability).some((entry) => entry?.status === "STALE");
     merged.push({ ...previous, accountAvailability, status: uncertain || hasVerifiedGrant || hasStaleGrant ? previous.status : "deprecated" });
   }
-  const added = incoming.filter((model) => !previousById.has(model.id)).map((model) => model.id);
+  const knownIds = new Set(knownModelIds);
+  const added = incoming.filter((model) => !previousById.has(model.id) && !knownIds.has(model.id)).map((model) => model.id);
+  const alreadyPresent = incoming.filter((model) => !previousById.has(model.id) && knownIds.has(model.id)).map((model) => model.id);
   const metadataFields = ["name", "kind", "capabilities", "reasoning", "contextWindow", "maxOutput", "variant", "upstreamModelId", "extendedContext", "upstreamIds"];
   const updated = incoming.filter((model) => {
     const previous = previousById.get(model.id);
@@ -152,5 +154,5 @@ export function mergeDiscoveredCatalog(previousModels, snapshots, errors = [], s
   }).map((model) => model.id);
   const mergedById = new Map(merged.map((model) => [model.id, model]));
   const deprecated = (previousModels || []).filter((model) => mergedById.get(model.id)?.status === "deprecated").map((model) => model.id);
-  return { models: merged, added, updated, deprecated };
+  return { models: merged, added, alreadyPresent, updated, deprecated };
 }

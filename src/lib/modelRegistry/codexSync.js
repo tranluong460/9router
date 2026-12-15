@@ -1,7 +1,8 @@
 import { makeKv } from "@/lib/db/helpers/kvStore.js";
 import { getAdapter } from "@/lib/db/driver.js";
 import { parseJson, stringifyJson } from "@/lib/db/helpers/jsonCol.js";
-import { getProviderConnections } from "@/lib/localDb.js";
+import { getProviderConnections, getCustomModels } from "@/lib/localDb.js";
+import { AI_MODELS } from "@/shared/constants/models.js";
 import { mergeDiscoveredCatalog } from "./catalog.js";
 import { normalizeDiscoveredModel } from "./normalizer.js";
 import { createRegistryFileLock } from "./lock.js";
@@ -145,22 +146,39 @@ export async function syncCodexModels({ reason = "manual", connectionId = null }
     }
     // Empty/failed discovery attempts update capability state to STALE while
     // retaining the last-known-good model records and last successful timestamp.
-    const { models: merged, added, updated, deprecated } = mergeDiscoveredCatalog(
-      old.models, snapshots, errors, startedAt, { scopeConnectionIds: connections.map((connection) => connection.id) },
+    const knownModelIds = [
+      ...AI_MODELS.filter((model) => model.provider === "codex" || model.provider === "cx").map((model) => model.model),
+      ...(await getCustomModels()).filter((model) => model.providerAlias === "codex" || model.providerAlias === "cx").map((model) => model.id),
+    ];
+    const { models: merged, added, alreadyPresent, updated, deprecated } = mergeDiscoveredCatalog(
+      old.models, snapshots, errors, startedAt, { scopeConnectionIds: connections.map((connection) => connection.id), knownModelIds },
     );
     const completedAt = new Date().toISOString();
     const succeeded = snapshots.length > 0;
     const entry = {
-      startedAt, completedAt, reason, accounts: snapshots.length, added, updated, deprecated, errors,
+      startedAt, completedAt, reason, accounts: snapshots.length, added, alreadyPresent, updated, deprecated, errors,
       ...(!succeeded ? { error: errors.map((error) => error.message).join("; ") || "No account returned models" } : {}),
     };
     const latest = await getCodexCatalog();
     if (latest.generation !== generation) throw new Error("Stale model sync generation; discarding result");
     const config = { ...DEFAULTS, ...latest.config };
+    const knownIds = new Set(knownModelIds);
+    // Correct legacy history written by versions that counted every first
+    // registry insertion as a new user-visible model.
+    const history = [entry, ...(latest.history || [])].slice(0, 30).map((record) => {
+      const priorAdded = Array.isArray(record.added) ? record.added : [];
+      const alreadyPresentIds = priorAdded.filter((id) => knownIds.has(id));
+      if (!alreadyPresentIds.length) return record;
+      return {
+        ...record,
+        added: priorAdded.filter((id) => !knownIds.has(id)),
+        alreadyPresent: [...new Set([...(record.alreadyPresent || []), ...alreadyPresentIds])],
+      };
+    });
     const next = await commitSyncResult(generation, {
       models: merged, lastAttemptAt: completedAt, ...(succeeded ? { lastSync: completedAt } : {}),
       progress: null, error: errors.length ? errors.map((e) => e.message).join("; ") : null,
-      history: [entry, ...(latest.history || [])].slice(0, 30),
+      history,
     });
     if (!next) throw new Error("Stale model sync generation; discarding result");
     return { busy: false, ...(succeeded ? { result: entry } : { error: entry.error }), catalog: next };
