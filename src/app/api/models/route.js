@@ -85,12 +85,18 @@ export async function GET() {
       });
     }
 
-    // Include only current auto-discovered Codex models with a live account
-    // grant. Manual custom models remain in their existing source of truth.
-    const known = new Set(models.map((m) => m.routedModel));
+    // The verified registry row owns an identical Codex route (including
+    // metadata and account grants); static/manual entries are legacy fallback.
+    const positions = new Map(models.map((m, index) => [m.routedModel, index]));
     for (const entry of await getEffectiveCodexModels()) {
-      if (entry.source !== "auto" || known.has(entry.routedModel)) continue;
-      models.push(entry);
+      if (entry.source !== "auto") continue;
+      const index = positions.get(entry.routedModel);
+      if (index !== undefined) {
+        models[index] = entry;
+      } else {
+        positions.set(entry.routedModel, models.length);
+        models.push(entry);
+      }
     }
 
     return NextResponse.json({ models });
