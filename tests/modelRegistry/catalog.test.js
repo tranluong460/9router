@@ -17,14 +17,30 @@ test("normalization removes only duplicated reasoning suffixes", () => {
 
 test("normalizer preserves raw upstream id and drops malformed records", () => {
   assert.deepEqual(normalizeDiscoveredModel({ id: "gpt-6-luna(medium)(medium)" }), {
-    id: "gpt-6-luna(medium)", upstreamId: "gpt-6-luna(medium)(medium)",
+    id: "gpt-6-luna(medium)", upstreamId: "gpt-6-luna(medium)(medium)", upstreamModelId: "gpt-6-luna(medium)",
   });
   assert.equal(normalizeDiscoveredModel({ id: "gpt-6-luna(medium)", upstreamId: "gpt-6-luna(medium)(medium)" }).upstreamId, "gpt-6-luna(medium)(medium)");
   assert.equal(normalizeDiscoveredModel({ id: "gpt-6-luna(medium)", upstreamId: "gpt-6-luna(medium)(medium)" }).upstreamId, "gpt-6-luna(medium)(medium)");
   assert.equal(normalizeDiscoveredModel({ name: "" }), null);
+  assert.equal(normalizeDiscoveredModel({ name: "Display label only" }), null);
+  assert.equal(normalizeDiscoveredModel({ id: "bad id" }), null);
   const unsafe = normalizeDiscoveredModel({ id: "safe-id", name: "x".repeat(500), capabilities: { contextWindow: "99999999", admin: true } });
   assert.equal(unsafe.name, undefined);
   assert.equal(unsafe.capabilities, undefined);
+});
+
+test("normalizer keeps explicit upstream metadata from top-level and capabilities fields", () => {
+  const model = normalizeDiscoveredModel({
+    id: "codex/gpt-example[1m]",
+    contextWindow: 1_000_000,
+    maxOutputTokens: 16_000,
+    capabilities: { tools: true, vision: false, ignored: true },
+  });
+  assert.equal(model.id, "gpt-example[1m]");
+  assert.equal(model.upstreamId, "gpt-example[1m]");
+  assert.equal(model.contextWindow, 1_000_000);
+  assert.equal(model.maxOutput, 16_000);
+  assert.deepEqual(model.capabilities, { tools: true, vision: false });
 });
 
 test("identity parser resolves provider prefixes and reports conflicting reasoning suffixes", () => {
@@ -47,6 +63,17 @@ test("catalog merge deduplicates while recording per-account grants and [1m] var
   assert.equal(result.models.length, 1);
   assert.deepEqual(result.models[0].accountIds, ["a", "b"]);
   assert.equal(result.models[0].extendedContext, true);
+});
+
+test("catalog keeps the exact upstream identifier tied to each verified account", () => {
+  const result = mergeDiscoveredCatalog([], [
+    { connectionId: "a", models: [{ id: "canonical", upstreamModelId: "upstream-a" }] },
+    { connectionId: "b", models: [{ id: "canonical", upstreamModelId: "upstream-b" }] },
+  ], [], timestamp);
+  const model = result.models[0];
+  assert.equal(model.accountAvailability.a.upstreamModelId, "upstream-a");
+  assert.equal(model.accountAvailability.b.upstreamModelId, "upstream-b");
+  assert.equal(model.variant, null, "a differing upstream id is not automatically a review variant");
 });
 
 test("partial failures preserve last-known-good data and full sync marks deprecated", () => {

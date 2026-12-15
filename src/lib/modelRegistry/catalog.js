@@ -70,19 +70,23 @@ export function mergeDiscoveredCatalog(previousModels, snapshots, errors = [], s
         source: "auto",
         provider: "codex",
         kind: model.type || model.kind || null,
-        capabilities: model.capabilities || null,
+        capabilities: model.capabilities || (model.contextWindow || model.maxOutput
+          ? { ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}), ...(model.maxOutput ? { maxOutput: model.maxOutput } : {}) }
+          : null),
         reasoning: model.thinking_levels || null,
         contextWindow: model.contextWindow || model.capabilities?.contextWindow || null,
         maxOutput: model.maxOutput || model.capabilities?.maxOutput || model.capabilities?.maxCompletionTokens || null,
-        variant: model.upstreamModelId && model.upstreamModelId !== model.upstreamId ? "review" : null,
-        upstreamModelId: model.upstreamModelId || null,
+        variant: model.variant === "review" ? "review" : null,
+        upstreamModelId: model.upstreamModelId || model.upstreamId,
         extendedContext: /\[1m\]$/i.test(model.upstreamId),
         accountIds: [],
+        accountUpstreamIds: {},
         status: "active",
         firstSeenAt: syncedAt,
       };
       if (!item.upstreamIds.includes(model.upstreamId)) item.upstreamIds.push(model.upstreamId);
       if (!item.accountIds.includes(connectionId)) item.accountIds.push(connectionId);
+      item.accountUpstreamIds[connectionId] = model.upstreamModelId || model.upstreamId;
       item.lastSeenAt = syncedAt;
       incomingById.set(model.id, item);
     }
@@ -97,7 +101,10 @@ export function mergeDiscoveredCatalog(previousModels, snapshots, errors = [], s
     const previous = previousById.get(model.id);
     const accountAvailability = { ...(previous?.accountAvailability || {}) };
     for (const connectionId of model.accountIds || []) {
-      accountAvailability[connectionId] = { status: "AVAILABLE", lastVerifiedAt: syncedAt };
+      accountAvailability[connectionId] = {
+        status: "AVAILABLE", lastVerifiedAt: syncedAt,
+        ...(model.accountUpstreamIds?.[connectionId] ? { upstreamModelId: model.accountUpstreamIds[connectionId] } : {}),
+      };
     }
     for (const connectionId of failedIds) {
       if ((previous?.accountIds || []).includes(connectionId)) {
@@ -116,6 +123,7 @@ export function mergeDiscoveredCatalog(previousModels, snapshots, errors = [], s
       firstSeenAt: previous.firstSeenAt,
       source: "auto",
       accountAvailability,
+      accountUpstreamIds: { ...(previous.accountUpstreamIds || {}), ...(model.accountUpstreamIds || {}) },
       accountIds: [...new Set([...(model.accountIds || []), ...(previous.accountIds || []).filter((id) => failedIds.has(id) || !isInScope(id))])],
     };
   });

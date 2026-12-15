@@ -58,16 +58,23 @@ export function normalizeModelId(value) {
 
 export function normalizeDiscoveredModel(model) {
   if (!model || typeof model !== "object" || Array.isArray(model)) return null;
-  const upstreamId = model?.upstreamId || model?.id || model?.slug || model?.model || model?.name;
-  if (typeof upstreamId !== "string" || !upstreamId.trim()) return null;
-  const identity = parseModelIdentity(upstreamId, { providerId: "codex", providerAliases: ["cx"] });
+  const rawId = model?.upstreamId || model?.id || model?.slug || model?.model;
+  if (typeof rawId !== "string" || !rawId.trim() || rawId.length > 300 || /[\s\u0000-\u001f]/.test(rawId)) return null;
+  const identity = parseModelIdentity(rawId, { providerId: "codex", providerAliases: ["cx"] });
   if (identity.reasoningConflict) return null;
   const id = identity.canonicalId;
   if (!id) return null;
-  const normalized = { id, upstreamId };
+  const normalized = { id, upstreamId: identity.upstreamId };
   const name = safeString(model.name || model.display_name || model.displayName, 200);
   const kind = safeString(model.type || model.kind, 40);
-  const upstreamModelId = safeString(model.upstreamModelId, 300);
+  const explicitMapping = safeString(model.upstreamModelId, 300);
+  const mappingIdentity = explicitMapping
+    ? parseModelIdentity(explicitMapping, { providerId: "codex", providerAliases: ["cx"] })
+    : null;
+  if (mappingIdentity?.reasoningConflict) return null;
+  const upstreamModelId = mappingIdentity
+    ? normalizeModelId(mappingIdentity.upstreamId)
+    : normalizeModelId(identity.upstreamId);
   const capabilities = normalizeCapabilities(model.capabilities);
   const reasoning = normalizeReasoningLevels(model.thinking_levels || model.supportedReasoningLevels);
   if (name) normalized.name = name;
@@ -76,9 +83,9 @@ export function normalizeDiscoveredModel(model) {
   if (capabilities) normalized.capabilities = capabilities;
   if (reasoning) normalized.thinking_levels = reasoning;
   // Preserve only explicitly supplied, bounded upstream token metadata.
-  const contextWindow = model.contextLength ?? model.context_length ?? model.context_window;
+  const contextWindow = model.contextLength ?? model.context_length ?? model.context_window ?? model.contextWindow ?? model.capabilities?.contextWindow;
   if (Number.isSafeInteger(contextWindow) && contextWindow > 0 && contextWindow <= 10_000_000) normalized.contextWindow = contextWindow;
-  const maxOutput = model.maxOutputTokens ?? model.max_output_tokens;
+  const maxOutput = model.maxOutputTokens ?? model.max_output_tokens ?? model.maxOutput ?? model.capabilities?.maxOutput ?? model.capabilities?.maxCompletionTokens;
   if (Number.isSafeInteger(maxOutput) && maxOutput > 0 && maxOutput <= 10_000_000) normalized.maxOutput = maxOutput;
   return normalized;
 }

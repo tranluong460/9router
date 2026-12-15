@@ -67,7 +67,10 @@ export async function handleChat(request, clientRawRequest = null) {
   // Claude Code marks a 1M-context request as `<model>[1m]`; the marker matches
   // no combo, alias or provider/model pair, so it must not reach resolution.
   // The capability travels in the anthropic-beta header, forwarded as-is.
-  let { model: modelStr, contextMarker } = stripModelContextMarker(body.model);
+  const requestedModelHasCodexPrefix = typeof body.model === "string" && /^(?:codex|cx)\//i.test(body.model);
+  let { model: modelStr, contextMarker } = requestedModelHasCodexPrefix
+    ? { model: body.model, contextMarker: null }
+    : stripModelContextMarker(body.model);
   if (contextMarker) body.model = modelStr;
   const normalizedRequest = normalizeCodexRequestModel(modelStr);
   if (normalizedRequest.conflict) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Model ID contains conflicting reasoning suffixes");
@@ -217,7 +220,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     modelInfo.model = identity.canonicalId;
     const catalog = await getCodexCatalog();
     const dynamic = catalog.models?.find((entry) => entry.id === modelInfo.model && entry.source === "auto");
-    if (dynamic?.upstreamModelId) modelInfo.upstreamModelId = dynamic.upstreamModelId;
+    if (dynamic) modelInfo.dynamicModel = dynamic;
   }
 
   // If provider is null, this might be a combo name - check and handle
@@ -341,9 +344,13 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     // Use shared chatCore
     const chatSettings = await getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
+    const accountGrant = modelInfo.dynamicModel?.accountAvailability?.[credentials.connectionId];
+    const grantedUpstreamId = accountGrant?.upstreamModelId
+      || modelInfo.dynamicModel?.upstreamModelId
+      || modelInfo.dynamicModel?.upstreamIds?.[0];
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
-      modelInfo: { provider, model, ...(modelInfo.upstreamModelId ? { upstreamModelId: modelInfo.upstreamModelId } : {}) },
+      modelInfo: { provider, model, ...(grantedUpstreamId ? { upstreamModelId: grantedUpstreamId } : {}) },
       credentials: refreshedCredentials,
       log,
       clientRawRequest,

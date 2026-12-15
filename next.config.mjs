@@ -47,7 +47,6 @@ const nextConfig = {
   env: {},
   experimental: {
     // Temporary build-only override used to avoid OOM on memory-constrained dev hosts.
-    ...(process.env.MODEL_SYNC_BUILD_CPUS ? { cpus: Number(process.env.MODEL_SYNC_BUILD_CPUS) } : {}),
     // #1529/#1572: LLM clients can send long context or base64 image payloads through /v1 rewrites.
     proxyClientMaxBodySize,
     // Cache fetch responses across HMR refreshes for faster dev reloads.

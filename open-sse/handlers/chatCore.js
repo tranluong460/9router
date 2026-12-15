@@ -128,7 +128,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
   }
 
-  const upstreamModel = getModelUpstreamId(alias, model, body);
+  // Dynamic Codex discovery carries the exact verified upstream identifier.
+  // Static and custom models continue through the existing provider catalog.
+  const upstreamModel = provider === "codex" && typeof modelInfo.upstreamModelId === "string"
+    ? modelInfo.upstreamModelId
+    : getModelUpstreamId(alias, model, body);
 
   // Per-request opt-out: client can bypass all token savers via header
   const tokenSaverEnabled = clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
