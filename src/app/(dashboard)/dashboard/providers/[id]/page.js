@@ -520,7 +520,12 @@ export default function ProviderDetailPage() {
       ]).then(([catalog, effective]) => {
         if (cancelled) return;
         if (catalog) setModelSync(catalog);
-        const models = (effective?.models || []).filter((model) => model.provider === "codex").map((model) => ({
+        if (!Array.isArray(effective?.models)) {
+          setLiveModelsError("Could not load the effective Codex model catalog.");
+          return;
+        }
+        setLiveModelsError(null);
+        const models = effective.models.filter((model) => (model.provider === "codex" || model.provider === "cx") && model.source !== "manual").map((model) => ({
           id: model.model, name: model.name, source: model.source, caps: model.caps,
           thinking_levels: model.thinking_levels, availability: model.availability,
         }));
@@ -568,7 +573,8 @@ export default function ProviderDetailPage() {
     if (!response.ok || !Array.isArray(effective?.models)) {
       throw new Error(effective?.error || `Could not refresh the model list (HTTP ${response.status})`);
     }
-    setLiveModels(effective.models.filter((model) => model.provider === "codex").map((model) => ({
+    setLiveModelsError(null);
+    setLiveModels(effective.models.filter((model) => (model.provider === "codex" || model.provider === "cx") && model.source !== "manual").map((model) => ({
       id: model.model, name: model.name, source: model.source, caps: model.caps,
       thinking_levels: model.thinking_levels, availability: model.availability,
     })));
@@ -1340,13 +1346,24 @@ export default function ProviderDetailPage() {
     const disabledSet = new Set(disabledModelIds);
     const displayModels = allModels.filter((m) => !disabledSet.has(m.id));
     const disabledDisplayModels = allModels.filter((m) => disabledSet.has(m.id));
+    const displayRoute = (id) => {
+      const suffix = resolveThinkingSuffix(id);
+      return suffix ? `${id}(${suffix})` : id;
+    };
+    const seenCodexRoutes = new Set();
+    const visibleModels = providerId === "codex" ? displayModels.filter((model) => {
+      const route = displayRoute(model.id);
+      if (seenCodexRoutes.has(route)) return false;
+      seenCodexRoutes.add(route);
+      return true;
+    }) : displayModels;
     const customModelRows = getProviderCustomModelRows({
       customModels,
       modelAliases,
       providerAlias: providerStorageAlias,
       builtInModels: models,
       type: "llm",
-    });
+    }).filter((model) => providerId !== "codex" || model.source !== "custom" || !seenCodexRoutes.has(displayRoute(model.id)));
 
     return (
       <div className="flex flex-wrap gap-3">
@@ -1377,7 +1394,7 @@ export default function ProviderDetailPage() {
           />
         ))}
 
-        {displayModels.map((model) => {
+        {visibleModels.map((model) => {
           const fullModel = `${providerStorageAlias}/${model.id}`;
           const oldFormatModel = `${providerId}/${model.id}`;
           const existingAlias = Object.entries(modelAliases).find(
@@ -1398,7 +1415,7 @@ export default function ProviderDetailPage() {
               isTesting={testingModelIds.has(model.id)}
               isFree={model.isFree}
               onDisable={() => handleDisableModel(model.id)}
-              caps={getCaps(`${providerId}/${model.id}`)}
+              caps={model.source === "auto" ? model.caps : getCaps(`${providerId}/${model.id}`)}
               thinkingSuffix={resolveThinkingSuffix(model.id)}
             />
           );
@@ -2054,7 +2071,7 @@ export default function ProviderDetailPage() {
             })()}
           </div>
         )}
-        {providerId === "zed" && !!liveModelsError && (
+        {(providerId === "zed" || providerId === "codex") && !!liveModelsError && (
           <p className="text-xs text-red-500 mb-3 break-words">{liveModelsError}</p>
         )}
         {renderModelsSection()}
