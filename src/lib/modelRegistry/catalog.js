@@ -14,7 +14,10 @@ export function resolveCodexModels({
     if (!row?.id || isDisabled(row.id)) return;
     const routedModel = `${outputAlias}/${row.id}`;
     const prior = rows.get(routedModel);
-    if (prior && (prior.source !== "auto" || row.source === "auto")) return;
+    // A freshly verified account-scoped discovery supersedes a legacy static
+    // or manual row with the identical route. Legacy rows remain fallback
+    // entries when no current discovery grants the model.
+    if (prior && (prior.source === "auto" || row.source !== "auto")) return;
     rows.set(routedModel, {
       provider: "codex", model: row.id, name: row.name || row.id,
       fullModel: routedModel, routedModel,
