@@ -91,6 +91,8 @@ export default function ProviderDetailPage() {
   const [liveModelsError, setLiveModelsError] = useState(null);
   const [modelSync, setModelSync] = useState(null);
   const [modelSyncing, setModelSyncing] = useState(false);
+  const [modelSyncFeedback, setModelSyncFeedback] = useState(null);
+  const modelSyncResponseRef = useRef(false);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [disabledModelIds, setDisabledModelIds] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
@@ -560,39 +562,85 @@ export default function ProviderDetailPage() {
     return () => { cancelled = true; };
   }, [providerId, connections]);
 
+  const refreshEffectiveCodexModels = async () => {
+    const response = await fetch("/api/models", { cache: "no-store" });
+    const effective = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(effective?.models)) {
+      throw new Error(effective?.error || `Could not refresh the model list (HTTP ${response.status})`);
+    }
+    setLiveModels(effective.models.filter((model) => model.provider === "codex").map((model) => ({
+      id: model.model, name: model.name, source: model.source, caps: model.caps,
+      thinking_levels: model.thinking_levels, availability: model.availability,
+    })));
+  };
+
   const runModelSync = async (connectionId = null) => {
     if (modelSyncing) return;
     setModelSyncing(true);
+    setModelSyncFeedback(null);
+    modelSyncResponseRef.current = false;
     try {
       const response = await fetch("/api/model-registry", {
         method: "POST",
-        ...(connectionId ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ connectionId }) } : {}),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(connectionId ? { connectionId } : {}),
       });
-      const catalog = await response.json();
-      if (catalog.catalog) setModelSync(catalog.catalog);
-      else setModelSync(catalog);
-      const effective = await fetch("/api/models", { cache: "no-store" }).then((response) => response.json());
-      const models = (effective.models || []).filter((model) => model.provider === "codex").map((model) => ({
-        id: model.model, name: model.name, source: model.source, caps: model.caps,
-        thinking_levels: model.thinking_levels, availability: model.availability,
-      }));
-      setLiveModels(models);
+      const data = await response.json().catch(() => null);
+      modelSyncResponseRef.current = true;
+      if (data?.catalog) setModelSync(data.catalog);
+      if (!response.ok || data?.error) {
+        throw new Error(data?.error || `Model sync failed (HTTP ${response.status})`);
+      }
+      if (data?.busy) {
+        setModelSyncFeedback({ kind: "info", text: "A model sync is already running." });
+        return;
+      }
+      if (!data?.result) throw new Error("Unexpected response from the model sync API");
+      const { added = [], updated = [], deprecated = [], errors = [] } = data.result;
+      try {
+        await refreshEffectiveCodexModels();
+      } catch (error) {
+        throw new Error(`Sync finished, but the model list could not refresh: ${error.message}`);
+      }
+      const summary = added.length || updated.length || deprecated.length
+        ? `Sync completed: ${added.length} new, ${updated.length} updated, ${deprecated.length} deprecated.`
+        : "Sync completed. No model changes.";
+      setModelSyncFeedback({ kind: errors.length ? "info" : "success", text: errors.length ? `${summary} ${errors.length} account(s) failed.` : summary });
     } catch (error) {
-      setLiveModelsError(error.message || "Model sync failed");
-    } finally { setModelSyncing(false); }
+      setModelSyncFeedback({ kind: "error", text: error.message || "Model sync failed" });
+    } finally {
+      modelSyncResponseRef.current = true;
+      setModelSyncing(false);
+    }
   };
 
   const saveModelSyncConfig = async (patch) => {
-    const response = await fetch("/api/model-registry", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
-    if (response.ok) setModelSync(await response.json());
+    try {
+      const response = await fetch("/api/model-registry", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.config) throw new Error(data?.error || `Could not save sync settings (HTTP ${response.status})`);
+      setModelSync(data);
+      setModelSyncFeedback(null);
+    } catch (error) {
+      setModelSyncFeedback({ kind: "error", text: error.message || "Could not save sync settings" });
+    }
   };
 
   useEffect(() => {
     if (providerId !== "codex" || !modelSyncing) return undefined;
-    const timer = setInterval(() => {
-      fetch("/api/model-registry", { cache: "no-store" }).then((response) => response.json()).then(setModelSync).catch(() => {});
+    const controller = new AbortController();
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (pending || modelSyncResponseRef.current) return;
+      pending = true;
+      try {
+        const response = await fetch("/api/model-registry", { cache: "no-store", signal: controller.signal });
+        const data = response.ok ? await response.json() : null;
+        if (!controller.signal.aborted && !modelSyncResponseRef.current && data?.config) setModelSync(data);
+      } catch { /* POST owns sync error reporting; polling must not replace its result. */ }
+      finally { pending = false; }
     }, 1000);
-    return () => clearInterval(timer);
+    return () => { controller.abort(); clearInterval(timer); };
   }, [providerId, modelSyncing]);
 
   // Fetch suggested models from provider's public API (if configured)
@@ -1929,7 +1977,7 @@ export default function ProviderDetailPage() {
         {providerId === "codex" && (
           <div className="mb-4 flex flex-col gap-2 rounded-lg border border-border bg-sidebar/40 p-3 text-xs">
             <div className="flex flex-wrap items-center gap-3">
-              <Button size="sm" icon="sync" onClick={runModelSync} disabled={modelSyncing}>
+              <Button size="sm" icon="sync" onClick={() => runModelSync()} disabled={modelSyncing}>
                 {modelSyncing ? "Syncing…" : "Sync Models"}
               </Button>
               <label className="flex items-center gap-2 text-text-muted">
@@ -1945,6 +1993,7 @@ export default function ProviderDetailPage() {
               <span className="text-text-muted">Last sync: {modelSync?.lastSync ? new Date(modelSync.lastSync).toLocaleString() : "Never"}</span>
               <span className="text-text-muted">Next: {modelSync?.nextSync ? new Date(modelSync.nextSync).toLocaleString() : "Paused"}</span>
             </div>
+            {modelSyncFeedback && <div role="status" className={`break-words ${modelSyncFeedback.kind === "error" ? "text-red-500" : modelSyncFeedback.kind === "success" ? "text-green-600 dark:text-green-400" : "text-text-muted"}`}>{modelSyncFeedback.text}</div>}
             {modelSync?.progress && <div className="text-primary">Syncing accounts {modelSync.progress.completed}/{modelSync.progress.total}</div>}
             {modelSync?.error && <div className="break-words text-red-500">{modelSync.error}</div>}
             {modelSync?.history?.[0] && (
