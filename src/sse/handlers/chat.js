@@ -31,6 +31,8 @@ import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../s
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
 import { normalizeModelId, parseModelIdentity } from "@/lib/modelRegistry/normalizer.js";
 import { getCodexCatalog } from "@/lib/modelRegistry/codexSync.js";
+import { detectClientTool } from "open-sse/utils/clientDetector.js";
+import { CLAUDE_COMPACT_HEADER, CLAUDE_COMPACT_TRIGGERS, isValidClaudeCompactModel } from "@/shared/constants/cliTools.js";
 
 function normalizeCodexRequestModel(modelId) {
   if (typeof modelId !== "string" || !/^(?:codex|cx)\//i.test(modelId)) return { modelId, conflict: false };
@@ -39,6 +41,17 @@ function normalizeCodexRequestModel(modelId) {
   const prefix = modelId.slice(0, modelId.indexOf("/"));
   const canonical = normalizeModelId(identity.upstreamId);
   return { modelId: canonical === identity.upstreamId ? modelId : `${prefix}/${canonical}`, conflict: false };
+}
+
+function getClaudeCompactModel({ headers, endpoint }, body) {
+  const model = headers?.[CLAUDE_COMPACT_HEADER];
+  if (!model || !isValidClaudeCompactModel(model)) return null;
+  if (!/^\/(?:api\/)?v1\/(?:v1\/)?messages\/?$/.test(endpoint)) return null;
+  if (detectClientTool(headers, body) !== "claude") return null;
+  if (!CLAUDE_COMPACT_TRIGGERS.includes(headers["x-claude-code-compaction"])) return null;
+  const requestClass = headers["x-claude-code-request-class"];
+  if (requestClass && requestClass !== "compaction") return null;
+  return model.trim();
 }
 
 /**
@@ -68,15 +81,22 @@ export async function handleChat(request, clientRawRequest = null) {
   // no combo, alias or provider/model pair, so it must not reach resolution.
   // The capability travels in the anthropic-beta header, forwarded as-is.
   const requestedModelHasCodexPrefix = typeof body.model === "string" && /^(?:codex|cx)\//i.test(body.model);
-  let { model: modelStr, contextMarker } = requestedModelHasCodexPrefix
+  let { model: originalModel, contextMarker: originalMarker } = requestedModelHasCodexPrefix
     ? { model: body.model, contextMarker: null }
     : stripModelContextMarker(body.model);
-  if (contextMarker) body.model = modelStr;
-  const normalizedRequest = normalizeCodexRequestModel(modelStr);
+  if (originalMarker) body.model = originalModel;
+  const normalizedRequest = normalizeCodexRequestModel(originalModel);
   if (normalizedRequest.conflict) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Model ID contains conflicting reasoning suffixes");
-  modelStr = normalizedRequest.modelId;
-  if (body.model !== modelStr) body.model = modelStr;
+  originalModel = normalizedRequest.modelId;
+  if (body.model !== originalModel) body.model = originalModel;
 
+  const compactModel = getClaudeCompactModel(clientRawRequest, body);
+  // This per-client preference is private to the gateway, including on normal turns.
+  if (clientRawRequest.headers?.[CLAUDE_COMPACT_HEADER] !== undefined) {
+    const headers = { ...clientRawRequest.headers };
+    delete headers[CLAUDE_COMPACT_HEADER];
+    clientRawRequest = { ...clientRawRequest, headers };
+  }
   const session = resolveSessionIdentity({ headers: clientRawRequest?.headers, body });
   const sessionId = session?.sessionId || null;
 
@@ -106,17 +126,29 @@ export async function handleChat(request, clientRawRequest = null) {
     }
   }
 
-  if (!modelStr) {
+  if (!originalModel) {
     log.warn("CHAT", "Missing model");
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
   }
 
-  // Per-key access control: a restricted key may call only its listed combos and
-  // models. Checked once on the requested target, before bypass, combo expansion
-  // and any credential lookup; an allowed combo grants the members it routes to.
+  // Both targets must be authorized before bypass, combo expansion or credential lookup.
   const keyAccess = await getKeyAccessContext(request);
-  const keyAccessDenied = await enforceKeyAccess(keyAccess, modelStr);
+  const keyAccessDenied = await enforceKeyAccess(keyAccess, originalModel);
   if (keyAccessDenied) return keyAccessDenied;
+
+  const { model: modelStr, contextMarker } = compactModel
+    ? stripModelContextMarker(compactModel)
+    : { model: originalModel, contextMarker: originalMarker };
+  if (compactModel) {
+    const normalizedCompact = normalizeCodexRequestModel(modelStr);
+    if (normalizedCompact.conflict) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Model ID contains conflicting reasoning suffixes");
+    if (normalizedCompact.modelId !== modelStr) body.model = normalizedCompact.modelId;
+  }
+  if (modelStr !== originalModel) {
+    const compactDenied = await enforceKeyAccess(keyAccess, modelStr);
+    if (compactDenied) return compactDenied;
+    body.model = modelStr;
+  }
 
   // Bypass naming/warmup requests before combo rotation to avoid wasting rotation slots
   const userAgent = request?.headers?.get("user-agent") || "";
@@ -343,6 +375,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // Use shared chatCore
     const chatSettings = await getSettings();
+    const { active, presets } = chatSettings.customPromptConfig || {};
+    const promptPreset = chatSettings.customPromptEnabled && presets?.find(p => p.name === active);
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const accountGrant = modelInfo.dynamicModel?.accountAvailability?.[credentials.connectionId];
     const grantedUpstreamId = accountGrant?.upstreamModelId
@@ -368,7 +402,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       ponytailEnabled: !!chatSettings.ponytailEnabled,
       ponytailLevel: chatSettings.ponytailLevel || "full",
       customPromptEnabled: !!chatSettings.customPromptEnabled,
-      customPrompt: chatSettings.customPrompt || "",
+      customPrompt: promptPreset?.system ?? chatSettings.customPrompt ?? "",
+      customPromptPairs: promptPreset?.pairs,
       reaAllowEnabled: !!chatSettings.reaAllowEnabled,
       pxpipeEnabled: !!chatSettings.pxpipeEnabled,
       pxpipeMinChars: chatSettings.pxpipeMinChars,
