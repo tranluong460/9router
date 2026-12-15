@@ -3,6 +3,7 @@ import { getProviderConnections, getCustomModels, getModelAliases } from "@/lib/
 import { getDisabledModels } from "@/lib/disabledModelsDb.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getProviderAlias } from "@/shared/constants/providers.js";
+import { AI_MODELS } from "@/shared/constants/models.js";
 import { resolveCodexModels as resolveCodexModelsPure } from "./catalog.js";
 
 export function resolveCodexModels(options) {
@@ -22,7 +23,6 @@ export async function getEffectiveCodexModels() {
   const [catalog, connections, customModels, disabled, aliases] = await Promise.all([
     getCodexCatalog(), getProviderConnections(), getCustomModels(), getDisabledModels(), getModelAliases(),
   ]);
-  const { AI_MODELS } = await import("@/shared/constants/config.js");
   const staticModels = AI_MODELS.filter((model) => model.provider === "codex" || model.provider === "cx");
   const intervalMs = Number(catalog.config?.intervalMs) || 6 * 60 * 60 * 1000;
   return resolveCodexModels({
