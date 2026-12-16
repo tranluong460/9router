@@ -17,7 +17,7 @@ function normalizeCapabilities(value) {
 
 function normalizeReasoningLevels(value) {
   if (!Array.isArray(value)) return null;
-  const levels = [...new Set(value.filter((item) => typeof item === "string").map((item) => item.toLowerCase()).filter((item) => REASONING_LEVELS.has(item)))];
+  const levels = [...new Set(value.map((item) => typeof item === "string" ? item : item?.effort).filter((item) => typeof item === "string").map((item) => item.toLowerCase()).filter((item) => REASONING_LEVELS.has(item)))];
   return levels.length ? levels : null;
 }
 
@@ -75,8 +75,13 @@ export function normalizeDiscoveredModel(model) {
   const upstreamModelId = mappingIdentity
     ? normalizeModelId(mappingIdentity.upstreamId)
     : normalizeModelId(identity.upstreamId);
-  const capabilities = normalizeCapabilities(model.capabilities);
-  const reasoning = normalizeReasoningLevels(model.thinking_levels || model.supportedReasoningLevels);
+  const capabilities = normalizeCapabilities({
+    ...(model.capabilities && typeof model.capabilities === "object" && !Array.isArray(model.capabilities) ? model.capabilities : {}),
+    ...(Array.isArray(model.input_modalities) ? { vision: model.input_modalities.includes("image") } : {}),
+  });
+  const reasoning = normalizeReasoningLevels(model.thinking_levels)
+    || normalizeReasoningLevels(model.supportedReasoningLevels)
+    || normalizeReasoningLevels(model.supported_reasoning_levels);
   if (name) normalized.name = name;
   if (kind) normalized.kind = kind;
   if (upstreamModelId) normalized.upstreamModelId = upstreamModelId;
