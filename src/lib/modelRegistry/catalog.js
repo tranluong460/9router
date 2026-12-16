@@ -54,7 +54,14 @@ export function resolveCodexModels({
       ...model, id: model.id, source: "auto",
       availability: { status: "available", accountIds: grantedActiveIds },
       accountAvailability: model.accountAvailability,
-      thinking_levels: model.reasoning, caps: model.capabilities,
+      thinking_levels: model.reasoning,
+      caps: model.capabilities || model.contextWindow || model.maxOutput
+        ? {
+            ...model.capabilities,
+            ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+            ...(model.maxOutput ? { maxOutput: model.maxOutput } : {}),
+          }
+        : undefined,
     });
   }
   return [...rows.values()];
