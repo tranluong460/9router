@@ -30,16 +30,24 @@ export async function GET(request) {
     })));
     const visibleIds = new Set(visible.map((entry) => entry.id));
     const models = usable.filter((entry) => visibleIds.has(entry.routedModel)).map((entry) => {
-      const levels = Array.isArray(entry.thinking_levels)
+      const rawLevels = Array.isArray(entry.thinking_levels)
         ? entry.thinking_levels
         : entry.source === "auto" ? [] : getThinkingLevels("codex", entry.model);
-      const supported = levels.map((effort) => ({ effort }));
+      // Non-reasoning models return null from getThinkingLevels. They still
+      // belong in the Codex catalog with an empty effort selector.
+      const levels = Array.isArray(rawLevels)
+        ? [...new Set(rawLevels.filter((level) => typeof level === "string" && level.trim()))]
+        : [];
+      const supported = levels.map((effort) => ({ effort, description: `Reasoning effort: ${effort}` }));
       const preferredDefault = levels.includes("medium") ? "medium" : levels[0];
       const contextWindow = entry.caps?.contextWindow;
       return {
         slug: entry.routedModel,
         display_name: entry.name || entry.model,
         description: "Model provided by 9Router.",
+        // Codex CLI requires an instruction template even for custom models.
+        // The registry does not retain upstream prompts, so use neutral coding guidance.
+        base_instructions: "You are a coding assistant. Help the user with their software development tasks, follow their instructions, and use the available tools appropriately.",
         ...(preferredDefault ? { default_reasoning_level: preferredDefault } : {}),
         supported_reasoning_levels: supported,
         shell_type: "unified_exec",
@@ -49,6 +57,7 @@ export async function GET(request) {
         support_verbosity: false,
         truncation_policy: { mode: "tokens", limit: 10000 },
         experimental_supported_tools: [],
+        input_modalities: entry.caps?.vision === true ? ["text", "image"] : ["text"],
         ...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { context_window: contextWindow } : {}),
       };
     });
